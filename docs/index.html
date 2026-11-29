@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#1f4e79">
+<title>사진대장</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:'Malgun Gothic',system-ui,sans-serif;background:#f2f4f7;color:#1c2430}
+header{background:#1f4e79;color:#fff;padding:14px 16px;font-size:18px;font-weight:700}
+main{padding:12px;max-width:640px;margin:auto}.card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+label.f{display:block;font-size:13px;color:#566;margin:8px 0 4px}
+input[type=text],input[type=email],select{width:100%;padding:12px;font-size:16px;border:1px solid #bcc;border-radius:8px;background:#fff}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.btn{display:block;text-align:center;padding:16px;font-size:17px;font-weight:700;border-radius:10px;border:0;color:#fff;background:#1f4e79;width:100%}
+.btn:disabled{opacity:.4}.btn.g{background:#2e7d32}.btn.s{background:#667;font-size:14px;padding:12px}.btn.r{background:#b3261e;font-size:14px;padding:12px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.ph{position:relative;background:#eef;border-radius:8px;overflow:hidden}
+.ph img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}.ph span{position:absolute;left:0;right:0;bottom:0;background:#000a;color:#fff;font-size:12px;padding:2px 6px}
+.ph button{position:absolute;top:2px;right:2px;border:0;border-radius:50%;width:28px;height:28px;background:#000a;color:#fff;font-size:16px}
+.info{font-size:14px;color:#566;margin:6px 0}#msg{font-size:14px;color:#2e7d32;min-height:20px}
+</style></head><body>
+<header>📋 사진대장 <small id="ver" style="font-weight:400;font-size:12px;opacity:.8"></small></header>
+<main>
+<div class="card">
+  <label class="f">받는 메일 주소 (직접 입력)</label>
+  <input id="email" type="email" placeholder="name@example.com" autocomplete="off">
+  <label class="f">발송자 (이름/소속, 직접 입력)</label>
+  <input id="sender" type="text" placeholder="예) 홍길동 / 영도지사 담당" autocomplete="off">
+  <label class="f">사업소(지역)</label>
+  <select id="region"><option value="">▼ 선택하세요</option></select>
+  <label class="f">사진 맞춤 방식</label>
+  <select id="fit"><option value="cover">칸 꽉 채우기 (가장자리가 조금 잘림)</option><option value="contain">전체 보이기 (위아래/좌우 흰 여백)</option></select>
+  <div class="row"><div><label class="f">단순정비번호</label><input id="no" type="text" placeholder="NA118389"></div>
+  <div><label class="f">작업명</label><input id="title" type="text" placeholder="예) PC 점검"></div></div>
+</div>
+<div class="card">
+  <label class="btn" for="cam">📷 사진 촬영</label>
+  <input id="cam" type="file" accept="image/*" capture="environment" hidden>
+  <div style="height:8px"></div>
+  <label class="btn s" for="alb">🖼 앨범에서 추가</label>
+  <input id="alb" type="file" accept="image/*" multiple hidden>
+  <div class="info" id="count"></div>
+  <div class="grid" id="grid"></div>
+</div>
+<div class="card">
+  <button class="btn g" id="done">✅ 작업 완료 · 엑셀 파일 만들기</button>
+  <div class="info" id="info2"></div>
+  <button class="btn" id="send" disabled>📎 파일 첨부하여 메일 작성</button>
+  <div style="height:8px"></div>
+  <button class="btn s" id="share" disabled>📁 파일만 저장·공유 (메일 첨부가 안 될 때)</button>
+  <div id="msg"></div>
+  <div style="height:8px"></div>
+  <button class="btn r" id="reset">🗑 새 작업 시작 (사진 모두 삭제)</button>
+</div>
+</main>
+<script src="ledger.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let LAST=null;
+function invalidate(){LAST=null;$('send').disabled=true;$('share').disabled=true;$('info2').textContent='';}
+Ledger.REGIONS.forEach(r=>$('region').add(new Option(r,r)));
+// 앱을 새로 실행할 때마다 저장된 사진/입력값을 모두 비운다 (카메라 때문에 앱이 잠시 종료됐다 복귀한 경우는 유지)
+const FRESH=window.AndroidBridge?AndroidBridge.isFresh():!sessionStorage.getItem('pl_s');
+try{sessionStorage.setItem('pl_s','1');}catch(e){}
+if(FRESH)localStorage.clear();
+const KEYS=['email','sender','region','no','title','fit'];
+KEYS.forEach(k=>{ $(k).value=localStorage.getItem('pl_'+k)||''; $(k).addEventListener('input',()=>{localStorage.setItem('pl_'+k,$(k).value);if(k!=='email'&&k!=='sender')invalidate();}); });
+if(!$('fit').value)$('fit').value='cover';
+// ---- 사진 저장소 (IndexedDB) ----
+let db; const req=indexedDB.open('photoledger',1);
+req.onupgradeneeded=()=>req.result.createObjectStore('p',{keyPath:'id',autoIncrement:true});
+req.onsuccess=async()=>{db=req.result;if(FRESH)await tx('readwrite',s=>s.clear());render();};
+const tx=(m,fn)=>new Promise((ok,ng)=>{const t=db.transaction('p',m),s=t.objectStore('p'),r=fn(s);t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>ng(t.error);});
+const all=()=>tx('readonly',s=>s.getAll());
+async function shrink(file){
+  const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const sc=Math.min(1,1280/Math.max(bmp.width,bmp.height)),w=Math.round(bmp.width*sc),h=Math.round(bmp.height*sc);
+  const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(bmp,0,0,w,h);
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+  return {buf:await blob.arrayBuffer(),w,h};
+}
+async function add(files){
+  for(const f of files){ try{ const o=await shrink(f); o.time=Date.now(); await tx('readwrite',s=>s.add(o)); }catch(e){ $('msg').textContent='사진 추가 실패: '+e.message; } }
+  render();
+}
+$('cam').onchange=e=>{add([...e.target.files]);e.target.value='';};
+$('alb').onchange=e=>{add([...e.target.files]);e.target.value='';};
+async function render(){ invalidate();
+  const ps=await all(); $('grid').innerHTML='';
+  ps.forEach((p,i)=>{const d=document.createElement('div');d.className='ph';
+    const im=new Image();im.src=URL.createObjectURL(new Blob([p.buf],{type:'image/jpeg'}));d.append(im);
+    const t=new Date(p.time),sp=document.createElement('span');sp.textContent=`${i+1} · ${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}`;d.append(sp);
+    const b=document.createElement('button');b.textContent='✕';b.onclick=async()=>{if(confirm(`${i+1}번 사진을 삭제할까요?`)){await tx('readwrite',s=>s.delete(p.id));render();}};d.append(b);$('grid').append(d);});
+  $('count').textContent=ps.length?`사진 ${ps.length}장 · ${Math.ceil(ps.length/4)}페이지 (촬영 순서대로 채워집니다)`:'아직 사진이 없습니다. 촬영 버튼을 누르세요.';
+}
+// 칸(732x800)에 맞춰 사진을 가공하고, 전체 용량이 BUDGET 이하가 되도록 화질/크기를 자동 조절
+const BUDGET=4000000, LEVELS=[[1,.82],[1,.72],[.8,.72],[.8,.62],[.65,.6],[.5,.55],[.4,.45]];
+async function fitPhotos(ps,mode,onProg){
+  let remain=BUDGET-100000;const out=[];
+  for(let i=0;i<ps.length;i++){
+    onProg(i+1,ps.length);
+    const bmp=await createImageBitmap(new Blob([ps[i].buf],{type:'image/jpeg'})),per=remain/(ps.length-i);let best;
+    for(const [f,q] of LEVELS){
+      const W=Math.round(Ledger.PHOTO_W*f),H=Math.round(Ledger.PHOTO_H*f),c=document.createElement('canvas');c.width=W;c.height=H;
+      const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);
+      const sc=(mode==='cover'?Math.max:Math.min)(W/bmp.width,H/bmp.height),dw=bmp.width*sc,dh=bmp.height*sc;
+      g.drawImage(bmp,(W-dw)/2,(H-dh)/2,dw,dh);
+      const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',q));best=new Uint8Array(await blob.arrayBuffer());
+      if(best.length<=per)break;
+    }
+    bmp.close&&bmp.close();remain-=best.length;out.push({jpeg:best,time:ps[i].time});
+  }
+  return out;
+}
+function b64(u){let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s);}
+async function make(){
+  const ps=await all(); if(!ps.length){alert('사진이 없습니다.');return;}
+  if(!$('region').value&&!confirm('사업소(지역)를 선택하지 않았습니다. 그대로 만들까요?'))return;
+  const meta={region:$('region').value,no:$('no').value.trim(),title:$('title').value.trim()};
+  const fitted=await fitPhotos(ps,$('fit').value,(i,n)=>{$('msg').textContent=`사진 처리 중... ${i}/${n}`;});
+  $('msg').textContent='엑셀 만드는 중...';
+  const data=Ledger.buildXlsx(fitted,meta),d=new Date(),z=n=>String(n).padStart(2,'0');
+  const name=`사진대장_${(meta.no||'작업').replace(/[\\/:*?"<>|]/g,'_')}_${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}.xlsx`;
+  LAST={data,name,meta,mb:(data.length/1048576).toFixed(1)};
+  $('send').disabled=false;$('share').disabled=false;$('msg').textContent='';
+  $('info2').textContent=`✔ 엑셀 완성: ${name} (${LAST.mb}MB). 아래 [파일 첨부하여 메일 작성]을 눌러 직접 보내세요.`;
+}
+$('ver').textContent=window.AndroidBridge?'v'+AndroidBridge.version()+' (앱)':'(웹)';
+$('done').onclick=make;
+$('send').onclick=async()=>{
+  if(!LAST)return; const email=$('email').value.trim();
+  if(email&&!/^\S+@\S+\.\S+$/.test(email)){alert('받는 메일 주소 형식을 확인하세요.');$('email').focus();return;}
+  const sender=$('sender').value.trim(),m=LAST.meta;
+  const subject=`[사진대장] ${[m.region,m.no,m.title].filter(Boolean).join(' ')}`+(sender?` / ${sender}`:'');
+  const body=(sender?`발송자: ${sender}\n`:'')+'사진대장 Excel 파일을 첨부했습니다.';
+  if(window.AndroidBridge){const res=AndroidBridge.sendExcel(b64(LAST.data),LAST.name,email,subject,body);$('msg').textContent=`${res} → 메일 앱에서 첨부를 확인하고 직접 [보내기]를 누르세요. 첨부가 없으면 [파일만 저장·공유]를 쓰세요.`;return;}
+  const file=new File([LAST.data],LAST.name,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:subject,text:body});$('msg').textContent='공유 창에서 메일 앱을 선택하세요.';return;}catch(e){if(e.name==='AbortError')return;}}
+  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=LAST.name;a.click();
+  $('msg').textContent='파일을 내려받았습니다. 메일 화면에서 직접 첨부해 보내세요.';
+  setTimeout(()=>{location.href=`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;},800);
+};
+$('share').onclick=()=>{
+  if(!LAST)return;
+  if(window.AndroidBridge){const res=AndroidBridge.shareExcel(b64(LAST.data),LAST.name);$('msg').textContent=`${res} → 공유 창에서 메일/드라이브/카톡 등을 선택하세요.`;return;}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([LAST.data]));a.download=LAST.name;a.click();$('msg').textContent='파일을 내려받았습니다.';
+};
+$('reset').onclick=async()=>{if(confirm('모든 사진을 지우고 새 작업을 시작할까요?')){await tx('readwrite',s=>s.clear());['no','title'].forEach(k=>{$(k).value='';localStorage.removeItem('pl_'+k);});$('msg').textContent='';render();}};
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')&&!window.AndroidBridge)navigator.serviceWorker.register('sw.js');
+</script></body></html>
